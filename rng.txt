@@ -1,11 +1,11 @@
 -- Rng Krown Auto Code Redeemer
 local Config = {
-    OwnerUserId = 9006293535, -- Verified owner: DevJumpScare (JumpScare).
+    SammyUserId = 9006293535, -- Verified owner: DevJumpScare (JumpScare).
     RequireSenderId = false,
     AcceptBareParts = true, -- Unlabelled JumpScare messages; false = explicit "code:" / "part 1:" only.
     AcceptSentenceParts = true, -- Collect whole announcements using the native textbox cleanup.
     MinPartLength = 1,
-    MaxCodeLength = 30, -- Target code box limit after removing spaces/punctuation; longer parts stay visible.
+    MaxCodeLength = 50, -- Native textbox limit after removing spaces/punctuation; longer parts stay visible.
     AutoSubmitBlacklist = {"FIRE", "JumpScare", "Sammy", "FireDragon101", "taco"}, -- Skip complete guesses; keep every collected part.
     WebhookEnabled = true,
     WebhookUrl = "https://discord.com/api/webhooks/1560028467339460732/YuegbsY-C2lsqLcs5jgFCXGyftGvcCHQBSjEBcd7IiVz7bUhAapR1G4IkNQTAXBN7gYm",
@@ -167,16 +167,16 @@ function createRetypeReplay(config, deps)
     end
     function replay:capture(message, duration, sound, location, sender, id, remove)
         if not self.alive or remove or location ~= "Top" or type(message) ~= "string"
-            or tonumber(sender) ~= config.OwnerUserId or #message == 0 or #message > maxLength then return false end
+            or tonumber(sender) ~= config.SammyUserId or #message == 0 or #message > maxLength then return false end
         local now, plain = deps.now(), clean(message)
         prune(now)
         local identity = id ~= nil and tostring(id) ~= "" and tostring(id) or nil
-        local key = identity and (tostring(config.OwnerUserId) .. ":" .. identity .. ":" .. plain) or nil
+        local key = identity and (tostring(config.SammyUserId) .. ":" .. identity .. ":" .. plain) or nil
         if key and seen[key] then return false end
         -- Identical no-ID text may be two legitimate code parts; retain both.
         self.serial += 1
         local record = {message = message, duration = type(duration) == "number" and duration or nil,
-            sender = config.OwnerUserId, id = identity, key = key, plain = plain,
+            sender = config.SammyUserId, id = identity, key = key, plain = plain,
             at = now, serial = self.serial, marker = marker(message)}
         self.records[#self.records + 1] = record
         if key then seen[key] = record end
@@ -201,7 +201,7 @@ function createRetypeReplay(config, deps)
         if blocked then return false, reason or "A Game Request Is Still Pending" end
         if not deps.modeEnabled() then return false, "Choose A Code Or Riddle Mode First" end
         local selected = self:selection()
-        if #selected == 0 then return false, "No Recent JumpScare Announcements" end
+        if #selected == 0 then return false, "No Recent Sammy Announcements" end
         self.busy = true self.generation += 1
         -- beginBatch must suppress candidate submissions while the complete session is rebuilt.
         -- resetCollections must keep successful codes and the code-keyed uncertainty ledger.
@@ -210,7 +210,7 @@ function createRetypeReplay(config, deps)
             deps.resetCollections()
             for _, record in ipairs(selected) do
                 if not self.alive then break end
-                local syntheticId = "rng_krown-retype:" .. self.generation .. ":" .. record.serial
+                local syntheticId = "evilion-retype:" .. self.generation .. ":" .. record.serial
                 deps.dispatch(record.message, record.duration, nil, "Top", record.sender, syntheticId, false)
             end
         end)
@@ -337,7 +337,7 @@ local function createEngine(config, deps, saved)
     local function armAutoMode()
         e.autoMode, e.autoWaiting, e.enabled = true, true, false
         e.autoRiddle = false
-        reset("Waiting For JumpScare's Code...", true)
+        reset("Waiting For Sammy's Code...", true)
     end
     local function manualControl(restore)
         if restore and e.autoMode and e.manualBeforeAuto then
@@ -514,8 +514,8 @@ local function createEngine(config, deps, saved)
         if not self.enabled and not (self.autoMode and self.autoWaiting) then return false end
         if location ~= "Top" or remove or type(message) ~= "string" then return false end
         local sender = tonumber(senderId)
-        if config.RequireSenderId and sender ~= config.OwnerUserId then return false end
-        -- if senderId ~= nil and sender ~= config.OwnerUserId then return false end
+        if config.RequireSenderId and sender ~= config.SammyUserId then return false end
+        -- if senderId ~= nil and sender ~= config.SammyUserId then return false end
         local plain = clean(message)
         local now = deps.now()
         maintain(now)
@@ -9503,7 +9503,7 @@ local function createRiddleSolver(config, deps, saved)
     end
     local function trusted(message, location, sender, remove)
         return s.alive and not remove and location == "Top" and type(message) == "string"
-            and tonumber(sender) == config.OwnerUserId
+            and tonumber(sender) == config.SammyUserId
     end
     local function identity(message, sender, id)
         return id ~= nil and tostring(id) ~= "" and (tostring(sender) .. ":" .. tostring(id) .. ":" .. normalize(message)) or nil
@@ -11392,8 +11392,8 @@ connect(send.Activated, function()
     sendNumber += 1
     local id = "rng-krown-local-test:" .. tostring(os.clock()) .. ":" .. sendNumber
     local ok, routed = pcall(function()
-        state.retypeReplay:capture(message, 4, nil, "Top", Config.OwnerUserId, id, false)
-        return state.routeAnnouncement(false, message, 4, nil, "Top", Config.OwnerUserId, id, false)
+        state.retypeReplay:capture(message, 4, nil, "Top", Config.SammyUserId, id, false)
+        return state.routeAnnouncement(false, message, 4, nil, "Top", Config.SammyUserId, id, false)
     end)
     if not ok then
         senderStatus.Text = "Could Not Send The Local Test"
@@ -12467,7 +12467,7 @@ end
 state.routeAnnouncement = function(replayed, ...)
     if not state.alive or not engine or not riddleSolver then return false end
     local message, _, _, location, sender, _, remove = ...
-    if remove or location ~= "Top" or type(message) ~= "string" or tonumber(sender) ~= Config.OwnerUserId then return false end
+    if remove or location ~= "Top" or type(message) ~= "string" or tonumber(sender) ~= Config.SammyUserId then return false end
     if not replayed then state.retypeSafety = false end
     local plain = message:gsub("<[^>]*>", ""):gsub("&apos;", "'"):gsub("&amp;", "&")
     local lower = plain:lower()
@@ -12541,7 +12541,7 @@ local function bindNotificationRemote()
         local raw = tostring(message or "")
         local sender = tonumber(imageOrUserId)
         local prefix = raw:match("^%s*%[([^%]]*)%]")
-        local trusted = sender == Config.OwnerUserId
+        local trusted = sender == Config.SammyUserId
         -- Some game builds omit the uid argument; fall back to the display-name
         -- prefix only when no sender id was supplied at all.
         if not trusted and sender == nil and prefix then
@@ -12553,8 +12553,8 @@ local function bindNotificationRemote()
         gui:SetAttribute("announcement_last_trusted", trusted)
         if not trusted then return end
         local text = stripAnnouncementPrefix(raw)
-        state.retypeReplay:capture(text, duration, sound, "Top", Config.OwnerUserId, nil, false)
-        state.routeAnnouncement(false, text, duration, sound, "Top", Config.OwnerUserId, nil, false)
+        state.retypeReplay:capture(text, duration, sound, "Top", Config.SammyUserId, nil, false)
+        state.routeAnnouncement(false, text, duration, sound, "Top", Config.SammyUserId, nil, false)
     end)
     gui:SetAttribute("announcement_remote", found:GetFullName())
     gui:SetAttribute("announcement_bound", true)
