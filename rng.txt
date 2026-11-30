@@ -11389,17 +11389,22 @@ connect(send.Activated, function()
     if senderClosing or state.closing then return end
     local message = announcementBox.Text:match("^%s*(.-)%s*$")
     if message == "" then senderStatus.Text = "Type A Message First" return end
-    if not notificationRemote or not notificationRemote:IsDescendantOf(ReplicatedStorage) then
-        senderStatus.Text = "Announcement Event Unavailable" return
-    end
     sendNumber += 1
     local id = "rng-krown-local-test:" .. tostring(os.clock()) .. ":" .. sendNumber
-    local ok = pcall(function()
+    local ok, routed = pcall(function()
         state.retypeReplay:capture(message, 4, nil, "Top", Config.OwnerUserId, id, false)
         return state.routeAnnouncement(false, message, 4, nil, "Top", Config.OwnerUserId, id, false)
     end)
-    senderStatus.Text = ok and "Sent Locally" or "Could Not Send The Local Test"
-    if ok then announcementBox.Text = "" end
+    if not ok then
+        senderStatus.Text = "Could Not Send The Local Test"
+    elseif routed then
+        senderStatus.Text = "Sent Locally"
+        announcementBox.Text = ""
+    elseif engine and not engine.enabled and not engine.autoMode then
+        senderStatus.Text = "Turn On Auto Redeem First"
+    else
+        senderStatus.Text = "Message Ignored · Check The Text"
+    end
 end)
 
 local riddleSettingsState = saved.riddleSettings or {
@@ -11837,9 +11842,59 @@ local function refreshCodeObjects()
     end
     codeButton = confirm
 end
+local function scanFunctionForRemote(fn, depth)
+    if type(fn) ~= "function" or (depth or 0) > 2 then return nil end
+    local found
+    local getter = debug and debug.getupvalue
+    if type(getter) == "function" then
+        for i = 1, 32 do
+            local ok, name, value = pcall(getter, fn, i)
+            if not ok or name == nil then break end
+            if typeof(value) == "Instance" and value:IsA("RemoteFunction") then return value end
+            if type(value) == "function" then
+                found = scanFunctionForRemote(value, (depth or 0) + 1)
+                if found then return found end
+            end
+        end
+    end
+    local bulk = debug and debug.getupvalues
+    if type(bulk) == "function" then
+        local ok, values = pcall(bulk, fn)
+        if ok and type(values) == "table" then
+            for _, value in pairs(values) do
+                if typeof(value) == "Instance" and value:IsA("RemoteFunction") then return value end
+                if type(value) == "function" then
+                    found = scanFunctionForRemote(value, (depth or 0) + 1)
+                    if found then return found end
+                end
+            end
+        end
+    end
+    return nil
+end
+local function remoteFromConnections(signal)
+    if not signal then return nil end
+    local grabber = getconnections
+    if type(grabber) ~= "function" then return nil end
+    local ok, connections = pcall(grabber, signal)
+    if not ok or type(connections) ~= "table" then return nil end
+    for _, connection in ipairs(connections) do
+        local fn
+        pcall(function() fn = connection.Function end)
+        if type(fn) ~= "function" then pcall(function() fn = connection.func end) end
+        local remote = scanFunctionForRemote(fn, 0)
+        if remote and remote:IsDescendantOf(ReplicatedStorage) then return remote end
+    end
+    return nil
+end
 local function findCodeRemote()
     if codeRemote and codeRemote.Parent then return codeRemote end
     codeRemote = nil
+    -- The live CodesController connection closes over the real remote. Reading it
+    -- through getconnections works even when require() or Net internals are blocked.
+    local live = remoteFromConnections(codeButton and codeButton.Activated)
+        or remoteFromConnections(codeBox and codeBox.FocusLost)
+    if live then codeRemote = live return codeRemote end
     -- The target controller builds this remote through the game's Net wrapper.
     local net = resolve(ReplicatedStorage, {"Packages", "Net"})
     if net then
@@ -11871,10 +11926,11 @@ local function adapterReady()
     if not notificationRemote or not notificationRemote:IsDescendantOf(ReplicatedStorage) then
         return false, readyReason or "Waiting For The Announcement Event"
     end
-    if not state.responsesConnected then return false, "Code Remote Unavailable" end
     if not codeRemote or not codeRemote.Parent then
         if not findCodeRemote() then return false, "Code Remote Unavailable" end
     end
+    -- The controller can be captured later than startup (UI load / late Net init).
+    if not state.responsesConnected then state.responsesConnected = true end
     if not codesEnabled then return false, "Codes Are Disabled By The Game" end
     if flight or (engine and engine.pending) or (riddleSolver and riddleSolver.pending) then return false, "Waiting For The Game To Finish" end
     return true
@@ -12351,7 +12407,11 @@ connect(playerGui.DescendantAdded, function(child)
         objectRefreshQueued = true
         defer(function()
             objectRefreshQueued = false
-            if state.alive then refreshCodeObjects() engine:wake() end
+            if state.alive then
+                refreshCodeObjects()
+                if not state.responsesConnected and findCodeRemote() then state.responsesConnected = true end
+                engine:wake()
+            end
         end)
     end
 end)
@@ -12478,13 +12538,26 @@ local function bindNotificationRemote()
     if announcementConnection then announcementConnection:Disconnect() end
     notificationRemote = found
     announcementConnection = connect(found.OnClientEvent, function(message, duration, sound, _, imageOrUserId)
+        local raw = tostring(message or "")
         local sender = tonumber(imageOrUserId)
-        if sender ~= Config.OwnerUserId then return end
-        local text = stripAnnouncementPrefix(message)
-        state.retypeReplay:capture(text, duration, sound, "Top", sender, nil, false)
-        state.routeAnnouncement(false, text, duration, sound, "Top", sender, nil, false)
+        local prefix = raw:match("^%s*%[([^%]]*)%]")
+        local trusted = sender == Config.OwnerUserId
+        -- Some game builds omit the uid argument; fall back to the display-name
+        -- prefix only when no sender id was supplied at all.
+        if not trusted and sender == nil and prefix then
+            local wanted = prefix:lower()
+            trusted = wanted == "jumpscare" or wanted == "devjumpscare"
+        end
+        gui:SetAttribute("announcement_last_sender", tostring(imageOrUserId))
+        gui:SetAttribute("announcement_last_text", raw)
+        gui:SetAttribute("announcement_last_trusted", trusted)
+        if not trusted then return end
+        local text = stripAnnouncementPrefix(raw)
+        state.retypeReplay:capture(text, duration, sound, "Top", Config.OwnerUserId, nil, false)
+        state.routeAnnouncement(false, text, duration, sound, "Top", Config.OwnerUserId, nil, false)
     end)
     gui:SetAttribute("announcement_remote", found:GetFullName())
+    gui:SetAttribute("announcement_bound", true)
     connect(found.AncestryChanged, function()
         if state.alive and not found:IsDescendantOf(ReplicatedStorage) and notificationRemote == found then
             announcementConnection:Disconnect()
@@ -12570,12 +12643,15 @@ state.lifecycle.network = function(c)
 end
 state.lifecycle.run = function(c)
     if not c.capable(c) then c.failCapability(c) return end
-    if not c.controllers(c) then return end
-    c.flags(c)
-    local connected, err = pcall(c.installResponses)
-    if not connected then c.failResponses(c, err) return end
-    c.refreshCodeObjects()
+    -- Capture announcements first. A missing or late code adapter must never
+    -- prevent the announce feed from being recorded.
     c.announcement(c)
+    if c.controllers(c) then
+        c.flags(c)
+        c.refreshCodeObjects()
+        local connected, err = pcall(c.installResponses)
+        if not connected then c.failResponses(c, err) end
+    end
     c.network(c)
     c.finish(c)
 end
